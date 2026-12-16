@@ -9,6 +9,10 @@ image = "cover.jpg"
 alt = "NixOS logo with lock"
 relative = true
 +++
+**Updated December 16, 2026:** Updated the examples to use post-quantum age
+keys, clarified nixos-anywhere use with files, and added guidance on rotating
+sops keys in a public repository.
+
 When setting up a full NixOS system—or even just a standalone Home Manager module—secrets are often a core part of the
 configuration. With nix being declarative, it makes a lot of sense to integrate them into the nix configurations, but
 this needs to be done in a secure manner, so even if your configurations are put on public display your secrets will
@@ -69,10 +73,10 @@ And in the case of stand alone home-manager module
 ```
 And then to rebuild your system.
 
-Generate age private key:
+Generate age key pair((hybrid post-quantum: ML-KEM-768 + X25519):
 
 ```bash
-age-keygen -o ~/.config/sops/age/keys.txt
+age-keygen -pq -o ~/.config/sops/age/keys.txt
 ```
 You should see in the terminal the public key value, copy it as you will need it
 later(E,g: Public key: age1t22ng09gsagym5fh5helnrs7t2lgfqdmx84ww009ndwwnzz8j3vq4k723r).
@@ -91,7 +95,8 @@ configuration file that will make life easier.
 
 There are 3 main things to understand here:
 1. sops configuration file is not the actual secret, it is just a convenience to avoid typing(paths, keys ...)and is not required by sops-nix.
-2. sops will look for the public key you state in your sops configuration file in ~/.config/sops/age/keys.txt.
+2.`.sops.yaml` specifies the public age recipients SOPS uses when encrypting a file. To decrypt it, SOPS needs a
+matching private identity, for example one stored in `~/.config/sops/age/keys.txt`.
 3. sops automatically searches upward in the directory tree for a file named .sops.yaml, which is the name of the
 configuration file.
 
@@ -123,8 +128,8 @@ At this point the files with the secret(secrets.yaml do not exist).
 
 ```yaml
 keys:
-  - &generic_linux_distro age1t22ng09gsagym5fh5helnrs7t2lgfqdmx84ww009ndwwnzz8j3vq4k723r
-  - &kvm-nixos-server age1t22ng09gsagym5fh5helnrs7t2lgfqdmx84ww009ndwwnzz8j3vq4k723r
+  - &generic_linux_distro "<generic_linux_distro public age  recipient>"
+  - &kvm-nixos-server "<kvm-nixos-server public age recipient>"
 creation_rules:
   - path_regex: machines/generic_linux_distro/secrets/home-manager/secrets.yaml$
     key_groups:
@@ -540,7 +545,148 @@ were set using the environmentFile(E.g $HOME_SSID). This syntax might change bas
 the services you are configuring(E.g when using the same environmentFile mechanism with
 gatus and homepage dashboard).
 
-# Bonus using with nixos-anywhere
+# Rotating sops keys on a running NixOS system
+Hopefully this is not an action that you will need to do often or at all for that matter.
+In my case I wanted to rotate my classical X25519 age keys for post-quantum keys.
+The most boius reason might be required be because the current private age key got
+compromised.
+
+It is worth to say a few words about the mechanics of sops. The age keys do
+not encrypt/decrypt directly the secret data. Instead there is symmetric key that does that
+work, called the "data key". age public key is used to encrypt that key while
+the private key used to decrypt it(after which the symmetric data key is used to decrypt the
+data).
+
+This brings up some fine points worth addressing.
+
+- Replacing the age keys is not enough, you need to replace the sops symmetric data key as well.
+If the current sops.yaml file still uses the same symmetric data key, some one with compromised old private
+age key can recover the symmetric data key(form older git revision) and use it to decrypt the sops.yaml file.
+
+- Replacing the keys(age and the symmetric data key) protects you going forward, it does not protect data that was already
+encrypted with the old keys. Unlike key that is used for access(E,g ssh shell), and can be revoked by removing
+it form the server's authorized_keys file. Compromised old age key can still decrypt old copies of sops.yaml. Meaning
+that If those copies contain credentials that are still valid(passwords, tokens...), they need to be revoked and
+replaced as well.
+
+
+<u>Stop if any step fails.</u>
+
+## Creating a new post-quantum age key pair
+```bash
+mkdir -m 700 ~/.sops_rotation
+age-keygen -pq -o ~/.sops_rotation/kvm-pq.txt
+```
+
+Copy the new public key the command will print.
+
+## Replace the public recipient in .sops.yaml
+From the root of the nix configuration repository, open .sops.yaml
+and replace the value starting with & with the new public key.
+```yaml
+keys:
+  - &generic_linux_distro "<generic_linux_distro public age recipient>"
+  - &kvm-nixos-server "<NEW kvm-nixos-server public age recipient>"
+creation_rules:
+  - path_regex: machines/generic_linux_distro/secrets/home-manager/secrets.yaml$
+    key_groups:
+      - age:
+        - *generic_linux_distro
+  - path_regex: machines/kvm-nixos-server/secrets/nixos/secrets.yaml$
+    key_groups:
+      - age:
+        - *kvm-nixos-server
+  - path_regex: machines/kvm-nixos-server/secrets/home-manager/secrets.yaml$
+    key_groups:
+      - age:
+        - *kvm-nixos-server
+```
+
+## Update the recipients in the encrypted files
+Next we will use the old age private key to decrypt the sops symmetric data key and encrypt it using the new age public
+key. And by doing so we will replace the encryption "wrappers" around the sops symmetric data key.
+
+Assuming that SOPS_AGE_KEY_FILE is already populated with the path to the old age private key, test with:
+
+``` bash
+printenv SOPS_AGE_KEY_FILE
+```
+
+And if not(or other path is required), you can execute:
+
+``` bash
+export SOPS_AGE_KEY_FILE=/keys.txt
+```
+
+Now to do the actual wrapping with the new age public key that replaced the old one in .sops.yaml
+
+```bash
+sops updatekeys machines/kvm-nixos-server/secrets/nixos/secrets.yaml
+sops updatekeys machines/kvm-nixos-server/secrets/home-manager/secrets.yaml
+```
+
+## Rotating sops symmetric data key
+Now we can replace the actual key that is used by sops to encrypt the data
+
+Set the age private key to the path of the newly created private key:
+``` bash
+export SOPS_AGE_KEY_FILE=~/.sops_rotation/kvm-pq.txt
+```
+
+Rotate the key:
+
+``` bash
+sops rotate --in-place machines/kvm-nixos-server/secrets/nixos/secrets.yaml
+sops rotate --in-place machines/kvm-nixos-server/secrets/home-manager/secrets.yaml
+
+```
+
+Now do a full test, by using the new age private key to decrypt the new sops symmetric key which
+will decrypt the encrypted data.
+
+
+``` bash
+sops decrypt machines/kvm-nixos-server/secrets/nixos/secrets.yaml >/dev/null &&
+echo 'NixOS: decryption OK'
+
+sops decrypt machines/kvm-nixos-server/secrets/home-manager/secrets.yaml >/dev/null &&
+echo 'Home Manager: decryption OK'
+
+```
+
+## Install the new age private key
+It is finally time to place the age private key for sops to decrypt data in the context of
+nixos and home-manager.
+
+First of all backup the old age private key:
+
+``` bash
+sudo test ! -e /keys.txt.pre-pq && sudo install -o root -g root -m 0600 \
+/keys.txt /keys.txt.pre-pq && echo 'Rollback private key saved'
+```
+
+Next switch between the old private key and the new one.
+
+Install the new identity with the same owner, group, and permissions as the
+current `/keys.txt` so the processes that decrypt your secrets can still read
+it. The command below uses `root:root` and `0600`, which is appropriate only
+if root is the only reader. If the Home Manager user service reads `/keys.txt`
+directly, preserve its existing read access instead.
+
+```bash
+sudo install -o root -g root -m 0600 "$HOME/.sops_rotation/kvm-pq.txt" /keys.txt.next &&
+sudo mv -T /keys.txt.next /keys.txt
+```
+
+Now test it be rebuilding your system.
+
+```bash
+sudo nixos-rebuild test --flake .#kvm-nixos-server
+```
+
+And if everything goes will rebuild and switch.
+
+# Bonus, using with nixos-anywhere
 I am a big fan of [nixos-anywhere](https://github.com/nix-community/nixos-anywhere), as it allows me to install my entire NixOS
 system with a single command. sops-nix complicates this a bit as the secret key we
 generated at the very beginning of this post needs to be preset during installation and
@@ -572,10 +718,17 @@ As already mentioned, this needs to be done twice(for home-manager as nixos modu
 }
 ```
 
-Next when executing the nixos-anywhere command you will specify(as an extra file) the directory where
-the keys.txt is located, E.g:
+Pass a local staging directory to `--extra-files`. nixos-anywhere copies its contents into the root (`/`) of the
+new installation, preserving paths relative to the directory you pass.
+
+To clarify and drive this point home, if the key is located at `/tmp/nixos-staging/sops/age/keys.txt`,
+executing:
 
 ```bash
-nix run github:nix-community/nixos-anywhere/1.9.0  -- --flake .#<...> --extra-files /your_path/sops-kvm root@<ip of target>
+nix run github:nix-community/nixos-anywhere/1.9.0  -- --flake .#<host> --extra-files /tmp/nixos-staging/sops/age root@<target ip>
 ```
+
+Will place the key at `/keys.txt` on the target, matching `sops.age.keyFile` above.
+If however `/tmp/nixos-staging` is passed instead. The same keys.txt will land at
+`/sops/age/keys.txt`, and `sops.age.keyFile` must match that path.
 
