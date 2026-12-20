@@ -30,14 +30,6 @@ enableRobotsTXT = true
   ShowCodeCopyButtons = true
   description = "Kobi Medrish's blog on software development, Linux systems, DevOps, real-time systems, and modern programming practices. Covering topics like C/C++, Python, Bash, CI/CD, NixOS, microservices, ebike."
   author = "Kobi Medrish"
-  keywords = [
-    "C", "C++", "Python", "Bash", "Cmake", "Linux", "Yocto", "Real Time", "ARM", "x86", "x64",
-    "Firmware", "CI/CD", "Ansible", "nix", "Gtest", "Catch2", "Valgrind", "Sanitizers", "gdb",
-    "kmemleak", "Doxygen", "KVM", "VirtualBox", "Docker", "Encryption", "SSH", "GPG", "OpenSSL",
-    "Blockchain", "microservices", "Clean Code", "SOLID", "Design Patterns", "OOP", "git",
-    "Networking", "Multithreading", "IPC", "Data Structures", "NixOS", "i3wm", "zsh", "tmux",
-    "neovim", "Emacs", "Autodidact"
-  ]
 
   [params.assets]
     favicon = "favicon.png"
